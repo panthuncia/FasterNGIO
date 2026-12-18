@@ -3,6 +3,8 @@
 #include "GameData/GameData.h"
 #include "Grass/Placement.h"
 #include "Platform/DataDirectory.h"
+#include "Rejection/WorldIndex.h"
+#include "WorldSetup.h"
 
 #include "TestSupport.h"
 
@@ -15,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -355,7 +358,7 @@ TEST(GameData, ResolvesOverridesDeletionsAndCompressedRecords)
 	EXPECT_TRUE(summaryOf(FormID{ 0x3D }).noGrass);
 
 	// LAND as the engine loads it: VHGT and VCLR count only after DATA's bits 0 and 1, and a LAND
-	// without heights sits at its worldspace's default land height (the parent's, through PNAM).
+	// without heights sits at its worldspace's default land height.
 	const auto landOf = [&](FormID a_world, FormID a_land) -> const GameData::LandInfo& {
 		const auto& lands = snapshot.landsByWorldspace.at(a_world);
 		return *std::ranges::find(lands, a_land, &GameData::LandInfo::formID);
@@ -371,9 +374,11 @@ TEST(GameData, ResolvesOverridesDeletionsAndCompressedRecords)
 	EXPECT_EQ(flagged.heights.back(), 32.0f);
 	EXPECT_TRUE(flagged.hasVertexColors);
 	EXPECT_EQ(flagged.vertexColors[0][0], 7u);
-	const auto& childLand = landOf(FormID{ 0x3D }, FormID{ 0xA12 });
-	EXPECT_EQ(childLand.cellX, 1);
-	EXPECT_EQ(childLand.heights[500], -1000.0f);
+	// The child's LAND is the parent's (PNAM bit 0), not its own 0xA12.
+	const auto& childLands = snapshot.landsByWorldspace.at(FormID{ 0x3D });
+	ASSERT_EQ(childLands.size(), 1u);
+	EXPECT_EQ(childLands[0].formID, FormID{ 0xA11 });
+	EXPECT_EQ(childLands[0].heights[500], 32.0f);
 
 	const GameData::CellKey key{ FormID{ 0x3C }, 2, -3 };
 	ASSERT_TRUE(snapshot.exteriorPlacementsByCell.contains(key));
@@ -482,4 +487,189 @@ TEST(GameData, ReplacementLandscapeAndIgnoredOverridesKeepGrassAtWinningGroundHe
 	ASSERT_FALSE(candidates.blades.empty());
 	for (const auto &blade : candidates.blades)
 		EXPECT_FLOAT_EQ(blade.position[2], 120.0f);
+}
+
+namespace
+{
+	constexpr FormID kRoot{ 0x100 };
+	constexpr FormID kChild{ 0x101 };
+	constexpr FormID kGrandchild{ 0x102 };
+	constexpr FormID kGrass{ 0x200 };
+	constexpr FormID kTexture{ 0x201 };
+	constexpr float kRootGround = 100.0f;
+	constexpr float kOwnGround = 900.0f;
+
+	// Three worldspaces, each the next one's parent and lending it its land: the root with LAND from
+	// (-6, -6) to (6, 6), the others with whatever cells a test adds.
+	struct LandFamily
+	{
+		GameData::StaticPluginShard shard;
+		std::uint32_t nextForm{ 0x1000 };
+
+		LandFamily()
+		{
+			AddWorld(kRoot, {});
+			AddWorld(kChild, kRoot);
+			AddWorld(kGrandchild, kChild);
+			auto& grass = shard.grasses.emplace_back();
+			grass.formID = kGrass;
+			grass.modelPath = "Grass/Test.nif";
+			grass.density = 100;
+			auto& texture = shard.landTextures.emplace_back();
+			texture.formID = kTexture;
+			texture.grassFormIDs = { kGrass };
+			for (std::int32_t y = -6; y <= 6; ++y) {
+				for (std::int32_t x = -6; x <= 6; ++x) {
+					AddLand(AddCell(kRoot, x, y), kRootGround);
+				}
+			}
+		}
+
+		void AddWorld(FormID a_world, std::optional<FormID> a_parent)
+		{
+			auto& world = shard.worlds.emplace_back();
+			world.formID = a_world;
+			world.parentWorld = a_parent;
+			world.parentUseFlags = a_parent ? 1 : 0;
+		}
+
+		[[nodiscard]] tesworld::WorldInfo& World(FormID a_world) { return *std::ranges::find(shard.worlds, a_world, &tesworld::WorldInfo::formID); }
+
+		FormID AddCell(FormID a_world, std::int32_t a_x, std::int32_t a_y, std::uint32_t a_flags = 0)
+		{
+			auto& cell = shard.cells.emplace_back();
+			cell.formID = FormID{ nextForm++ };
+			cell.worldFormID = a_world;
+			cell.flags = a_flags;
+			cell.gridX = a_x;
+			cell.gridY = a_y;
+			return cell.formID;
+		}
+
+		void AddLand(FormID a_cell, float a_height)
+		{
+			auto& land = shard.lands.emplace_back();
+			land.formID = FormID{ nextForm++ };
+			land.parentCell = a_cell;
+			land.hasHeights = true;
+			land.heights.fill(a_height);
+			for (std::uint8_t quadrant = 0; quadrant < 4; ++quadrant) {
+				land.baseTextures[quadrant] = tesworld::LandBaseTexture{ kTexture, quadrant };
+			}
+		}
+
+		[[nodiscard]] GameData::StaticWorldSnapshot Build() const { return GameData::BuildStaticWorldSnapshot({ shard }); }
+	};
+
+	[[nodiscard]] const GameData::LandInfo& LandAt(const GameData::StaticWorldSnapshot& a_snapshot, FormID a_world, std::int32_t a_x, std::int32_t a_y)
+	{
+		for (const auto& land : a_snapshot.landsByWorldspace.at(a_world)) {
+			if (land.cellX == a_x && land.cellY == a_y) {
+				return land;
+			}
+		}
+		throw std::out_of_range("no LAND there");
+	}
+}
+
+TEST(ParentLand, CoversTheCellsTheGameLoadsAroundTheWorldsOwn)
+{
+	LandFamily family;
+	family.AddCell(kChild, 0, 0);
+	family.AddCell(kChild, 6, 0);
+	// The persistent cell is no place in the grid.
+	family.AddCell(kChild, -5, -5, 0x400);
+	const auto snapshot = family.Build();
+
+	// x = 7 and 8 are loaded too, but the parent has no LAND there.
+	std::vector<std::pair<std::int32_t, std::int32_t>> expected;
+	for (std::int32_t y = -2; y <= 2; ++y) {
+		for (const std::int32_t x : { -2, -1, 0, 1, 2, 4, 5, 6 }) {
+			expected.emplace_back(x, y);
+		}
+	}
+	std::vector<std::pair<std::int32_t, std::int32_t>> selected;
+	for (const auto* land : App::SelectLands(snapshot, kChild, {})) {
+		selected.emplace_back(*land->cellX, *land->cellY);
+	}
+	EXPECT_EQ(selected, expected);
+	const auto worlds = App::ListWorlds(snapshot);
+	EXPECT_EQ(std::ranges::find(worlds, kChild, &App::WorldSummary::formID)->cells, expected.size());
+	// The parent keeps its own, and a worldspace without cells gets none.
+	EXPECT_EQ(snapshot.landsByWorldspace.at(kRoot).size(), 169u);
+	EXPECT_FALSE(snapshot.landsByWorldspace.contains(kGrandchild));
+}
+
+TEST(ParentLand, ReplacesTheWorldsOwnOnlyWithUseLandData)
+{
+	LandFamily family;
+	family.AddLand(family.AddCell(kChild, 1, 1), kOwnGround);
+	const auto expectGround = [](const GameData::StaticWorldSnapshot& a_snapshot, float a_height) {
+		const auto candidates = Grass::GenerateCellCandidates(a_snapshot, LandAt(a_snapshot, kChild, 1, 1), {});
+		ASSERT_FALSE(candidates.blades.empty());
+		for (const auto& blade : candidates.blades) {
+			EXPECT_FLOAT_EQ(blade.position[2], a_height);
+		}
+	};
+	expectGround(family.Build(), kRootGround);
+
+	// The other use flags leave a worldspace its own LAND.
+	family.World(kChild).parentUseFlags = 0x7E;
+	const auto snapshot = family.Build();
+	expectGround(snapshot, kOwnGround);
+	EXPECT_EQ(snapshot.landsByWorldspace.at(kChild).size(), 1u);
+}
+
+TEST(ParentLand, FollowsAChainOfParents)
+{
+	LandFamily family;
+	// The middle worldspace's LAND has no part in it.
+	family.AddLand(family.AddCell(kChild, 4, 4), kOwnGround);
+	family.AddCell(kGrandchild, 4, 4);
+	const auto snapshot = family.Build();
+	const auto& lands = snapshot.landsByWorldspace.at(kGrandchild);
+	EXPECT_EQ(lands.size(), 25u);
+	for (const auto& land : lands) {
+		EXPECT_EQ(land.worldFormID, kGrandchild);
+		EXPECT_EQ(land.heights.front(), kRootGround);
+	}
+}
+
+TEST(ParentLand, TakesTheWaterOfTheWorldsOwnCells)
+{
+	LandFamily family;
+	for (auto& cell : family.shard.cells) {
+		cell.cellFlags = 0x2;
+		cell.waterHeight = 5000.0f;
+	}
+	family.World(kRoot).defaultWaterHeight = -14000.0f;
+	const auto own = family.AddCell(kChild, 0, 0);
+	family.shard.cells.back().cellFlags = 0x2;
+	family.shard.cells.back().waterHeight = 4000.0f;
+	const auto snapshot = family.Build();
+
+	const auto& withCell = LandAt(snapshot, kChild, 0, 0);
+	EXPECT_EQ(withCell.parentCell, own);
+	EXPECT_TRUE(Grass::GenerateCellCandidates(snapshot, withCell, {}).blades.empty());
+	// Without a cell there, the default, not the water of the parent's cell.
+	EXPECT_FALSE(Grass::GenerateCellCandidates(snapshot, LandAt(snapshot, kChild, 1, 0), {}).blades.empty());
+}
+
+TEST(ParentLand, IsRejectedByTheWorldsOwnObjects)
+{
+	LandFamily family;
+	family.AddCell(kChild, 0, 0);
+	auto snapshot = family.Build();
+	for (const auto& [world, base] : { std::pair{ kRoot, 0x800u }, std::pair{ kChild, 0x801u } }) {
+		auto& object = snapshot.baseObjectsByFormID[FormID{ base }];
+		object.formID = FormID{ base };
+		object.modelPath = std::format("rock{:x}.nif", base);
+		snapshot.exteriorPlacementsByCell[GameData::CellKey{ world, 0, 0 }].emplace_back().baseFormID = FormID{ base };
+	}
+
+	const TempDirectory data;
+	const Archives::ArchiveResolver resolver(data.Path(), {});
+	const Rejection::WorldIndex index(snapshot, kChild, resolver, {}, 0.0f);
+	ASSERT_EQ(index.Models().size(), 1u);
+	EXPECT_EQ(index.Models()[0].path, GameData::NormalizeModelPath("rock801.nif"));
 }

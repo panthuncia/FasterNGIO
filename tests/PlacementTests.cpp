@@ -179,6 +179,11 @@ TEST(VanillaPlacement, TakesWaterHeightsAsTheEngineDoes)
 	// A cell not flagged Has Water has none, whatever its XCLW.
 	stored.cellFlags = 0;
 	EXPECT_EQ(Grass::Internal::CellWaterHeight(snapshot, world.land, settings), -(std::numeric_limits<float>::max)());
+	// A cell the worldspace has no record of has the default.
+	settings.waterHeight.reset();
+	world.land.parentCell = {};
+	world.land.worldFormID = child.formID;
+	EXPECT_EQ(Grass::Internal::CellWaterHeight(snapshot, world.land, settings), 500.0f);
 }
 
 TEST(VanillaPlacement, KeepsUnderwaterGrassUnderTheWater)

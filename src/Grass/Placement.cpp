@@ -117,6 +117,14 @@ namespace FasterNGIO::Grass
 			// its worldspace's default (taken from the parent while the worldspace uses the parent's land
 			// data); any other cell, or one without a worldspace, has no water (-FLT_MAX).
 			constexpr float kNoWater = -(std::numeric_limits<float>::max)();
+			const auto worldDefault = [&](const std::optional<GameData::FormID>& a_world) {
+				const auto* world = a_world ? GameData::LandDataWorld(a_snapshot.worldsByFormID, *a_world) : nullptr;
+				return a_settings.waterHeight.value_or(world ? world->defaultWaterHeight : kNoWater);
+			};
+			// The game creates a cell without a record flagged Has Water and with no height of its own.
+			if (a_land.parentCell.IsNull() && a_land.worldFormID) {
+				return worldDefault(a_land.worldFormID);
+			}
 			const auto cellIt = a_snapshot.cellsByFormID.find(a_land.parentCell);
 			if (cellIt == a_snapshot.cellsByFormID.end()) {
 				return a_settings.waterHeight;
@@ -125,14 +133,7 @@ namespace FasterNGIO::Grass
 			if (!cell.HasWater() || cell.IsInterior()) {
 				return kNoWater;
 			}
-			if (cell.waterHeight) {
-				return *cell.waterHeight;
-			}
-			if (a_settings.waterHeight) {
-				return *a_settings.waterHeight;
-			}
-			const auto* world = cell.worldFormID ? GameData::LandDataWorld(a_snapshot.worldsByFormID, *cell.worldFormID) : nullptr;
-			return world ? world->defaultWaterHeight : kNoWater;
+			return cell.waterHeight ? *cell.waterHeight : worldDefault(cell.worldFormID);
 		}
 
 		std::uint32_t PatchLatticeSide(const GameData::GrassInfo& a_grass, const PlacementSettings& a_settings)

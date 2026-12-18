@@ -34,7 +34,8 @@ namespace FasterNGIO::GameData
 		std::unordered_map<FormID, std::string, FormIDHash> firstEditorIDs;
 		std::unordered_map<FormID, WorldInfo, FormIDHash> worldsByFormID;
 		std::unordered_map<FormID, CellInfo, FormIDHash> cellsByFormID;
-		// LAND whose cell is an exterior cell with grid coordinates.
+		// LAND whose cell is an exterior cell with grid coordinates. A worldspace that uses its parent's
+		// land has copies of the parent's instead of its own, for the cells the game loads there.
 		std::unordered_map<FormID, std::vector<LandInfo>, FormIDHash> landsByWorldspace;
 		// Enabled references whose base object is known, by exterior cell.
 		std::unordered_map<CellKey, std::vector<PlacementInfo>, CellKeyHash> exteriorPlacementsByCell;
