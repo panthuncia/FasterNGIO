@@ -49,6 +49,64 @@ namespace FasterNGIO::GameData
 		return result;
 	}
 
+	namespace
+	{
+		// The game looks a cell's LAND up in the worldspace LandDataWorld finds and nowhere else, so a
+		// worldspace using its parent's land gets that one's, whatever LAND it has itself, in every cell
+		// the game loads there: the grid around each of its own CELL records.
+		void UseParentLands(StaticWorldSnapshot& a_snapshot)
+		{
+			// uGridsToLoad's default, 5, reaches two cells to each side.
+			constexpr std::int32_t kLoadedRadius = 2;
+
+			std::unordered_map<FormID, std::unordered_map<std::uint64_t, const CellInfo*>, FormIDHash> cellsByWorld;
+			for (const auto& [id, world] : a_snapshot.worldsByFormID)
+				if (LandDataWorld(a_snapshot.worldsByFormID, id) != &world)
+					cellsByWorld.try_emplace(id);
+			for (const auto& [id, cell] : a_snapshot.cellsByFormID)
+			{
+				if (!cell.worldFormID || !cell.gridX || !cell.gridY || cell.persistent || cell.IsInterior())
+					continue;
+				const auto cells = cellsByWorld.find(*cell.worldFormID);
+				if (cells == cellsByWorld.end())
+					continue;
+				// Of several at one place, the highest form ID, so that hash order decides nothing.
+				auto& slot = cells->second[PackCellCoords(*cell.gridX, *cell.gridY)];
+				if (!slot || slot->formID.value < id.value)
+					slot = &cell;
+			}
+
+			for (const auto& [worldID, cells] : cellsByWorld)
+			{
+				std::unordered_set<std::uint64_t> loaded;
+				for (const auto& [coords, cell] : cells)
+					for (auto y = -kLoadedRadius; y <= kLoadedRadius; ++y)
+						for (auto x = -kLoadedRadius; x <= kLoadedRadius; ++x)
+							loaded.insert(PackCellCoords(*cell->gridX + x, *cell->gridY + y));
+
+				std::vector<LandInfo> lands;
+				const auto source = a_snapshot.landsByWorldspace.find(LandDataWorld(a_snapshot.worldsByFormID, worldID)->formID);
+				if (source != a_snapshot.landsByWorldspace.end())
+				{
+					for (const auto& land : source->second)
+					{
+						const auto coords = PackCellCoords(*land.cellX, *land.cellY);
+						if (!loaded.contains(coords))
+							continue;
+						auto& borrowed = lands.emplace_back(land);
+						const auto own = cells.find(coords);
+						borrowed.parentCell = own == cells.end() ? FormID{} : own->second->formID;
+						borrowed.worldFormID = worldID;
+					}
+				}
+				if (lands.empty())
+					a_snapshot.landsByWorldspace.erase(worldID);
+				else
+					a_snapshot.landsByWorldspace[worldID] = std::move(lands);
+			}
+		}
+	}
+
 	StaticWorldSnapshot BuildStaticWorldSnapshot(const std::vector<StaticPluginShard>& a_shards)
 	{
 		// All plugin decoding, suppression, winning LAND slots and reference bucketing are shared.
@@ -84,7 +142,8 @@ namespace FasterNGIO::GameData
 													  .cellFlags = r.cellFlags,
 													  .gridX = r.gridX,
 													  .gridY = r.gridY,
-													  .waterHeight = EngineCellWaterHeight(r.waterHeight)});
+													  .waterHeight = EngineCellWaterHeight(r.waterHeight),
+													  .persistent = (r.flags & 0x400u) != 0});
 		for (auto& [id, r] : world.grassesByFormID)
 			result.grassesByFormID.emplace(id, GrassInfo{.formID = id,
 														 .modelPath = std::move(r.modelPath),
@@ -143,6 +202,7 @@ namespace FasterNGIO::GameData
 			// Release each shared bucket as it is projected, rather than retaining another complete world.
 			std::vector<tesworld::LandInfo>{}.swap(records);
 		}
+		UseParentLands(result);
 		for (auto& [key, records] : world.exteriorPlacementsByCell)
 		{
 			auto& placements = result.exteriorPlacementsByCell[{key.worldFormID, key.x, key.y}];

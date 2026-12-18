@@ -71,6 +71,8 @@ namespace FasterNGIO::GameData
 		// XCLW as the engine keeps it (rounded to a whole unit); unset when the record has none or a value
 		// of at least 2^31 (0x7F7FFFFF and the like), which leave the worldspace's default.
 		std::optional<float> waterHeight;
+		// The worldspace's persistent cell, which holds references but is no place in the grid.
+		bool persistent{ false };
 
 		[[nodiscard]] bool IsInterior() const { return (cellFlags & 0x1u) != 0; }
 		[[nodiscard]] bool HasWater() const { return (cellFlags & 0x2u) != 0; }
@@ -174,6 +176,7 @@ namespace FasterNGIO::GameData
 		static constexpr std::size_t QuadrantCount = 4;
 
 		FormID formID{};
+		// Null for a LAND taken from a parent worldspace where its own worldspace has no CELL record.
 		FormID parentCell{};
 		// Filled from the parent cell when the snapshot is built.
 		std::optional<FormID> worldFormID;

@@ -126,6 +126,12 @@ Shaders are deployed next to the exe by the `FasterNGIOShaders` target:
   only after one with bit 1 (no DATA: flags 0). A LAND without heights keeps the worldspace's DNAM
   default land height (-2048 without one, through the parent like water, `LandDataWorld`) at every
   vertex and still grows grass: `SelectLands` fills it in.
+- **Parent land is the parent's.** With PNAM's Use Land Data bit the engine looks a cell's LAND up in the
+  parent worldspace (20464 in 1.6.1170, recursing to the root) and never in the child, so a LAND of the
+  child's own is not used. `UseParentLands` puts copies of the parent's in the child's `landsByWorldspace`,
+  for the child's own CELL records (its persistent cell aside) and the two cells around each that
+  `uGridsToLoad` 5 loads with them, as NGIO's pregeneration covers. Everything else stays the child's:
+  its objects reject, its cells give the water, its name is in the file names.
 - **No Grass worldspaces get no cache.** `PlayerCharacter::SetParentCell` enables the grass manager
   (`GrassManager+0x88`, which gates both loading a cache and creating grass) only in an exterior
   cell whose worldspace lacks WRLD DATA bit 7 (No Grass; the getter returns `flags >> 7`).
